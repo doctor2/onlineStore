@@ -3,9 +3,9 @@
 namespace App\Bundle\OrderBundle\Message\Payment;
 
 use App\Bundle\OrderBundle\Entity\Payment;
-use Symfony\Component\Messenger\Attribute\Message;
+use Symfony\Component\Messenger\Attribute\AsMessage;
 
-#[Message]
+#[AsMessage]
 class RetryPaymentMessage
 {
     private Payment $payment;

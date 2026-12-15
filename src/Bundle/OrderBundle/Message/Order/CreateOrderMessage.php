@@ -4,9 +4,9 @@ namespace App\Bundle\OrderBundle\Message\Order;
 
 use App\Bundle\OrderBundle\Entity\Order;
 use App\Bundle\CoreBundle\Entity\User;
-use Symfony\Component\Messenger\Attribute\Message;
+use Symfony\Component\Messenger\Attribute\AsMessage;
 
-#[Message]
+#[AsMessage]
 class CreateOrderMessage
 {
     private User $user;

@@ -2,21 +2,22 @@
 
 namespace App\Bundle\OrderBundle\Message\Payment;
 
+use App\Bundle\CoreBundle\Validator\Constraints\EntityExists\EntityExists;
 use App\Bundle\OrderBundle\Entity\Enum\PaymentMethod;
-use App\Bundle\OrderBundle\Entity\Order;
-use Symfony\Component\Messenger\Attribute\Message;
+use Symfony\Component\Messenger\Attribute\AsMessage;
 use Symfony\Component\Validator\Constraints as Assert;
 
-#[Message]
+#[AsMessage]
 class CreatePaymentMessage
 {
     #[Assert\NotBlank()]
     public ?PaymentMethod $paymentMethod;
 
-    private Order $order;
+    #[EntityExists(message: "Заказ не найден!", entityClass: "\App\Bundle\OrderBundle\Entity\Order")]
+    private int $orderId;
 
-    public function __construct(Order $order) {
-        $this->order = $order;
+    public function __construct(int $orderId) {
+        $this->orderId = $orderId;
     }
 
     public function getPaymentMethod(): PaymentMethod
@@ -24,8 +25,8 @@ class CreatePaymentMessage
         return $this->paymentMethod;
     }
 
-    public function getOrder(): Order
+    public function getOrderId(): int
     {
-        return $this->order;
+        return $this->orderId;
     }
 }

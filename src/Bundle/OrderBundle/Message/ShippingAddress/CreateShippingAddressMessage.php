@@ -4,9 +4,9 @@ namespace App\Bundle\OrderBundle\Message\ShippingAddress;
 
 use App\Bundle\CoreBundle\Entity\User;
 use App\Bundle\OrderBundle\Entity\Order;
-use Symfony\Component\Messenger\Attribute\Message;
+use Symfony\Component\Messenger\Attribute\AsMessage;
 
-#[Message]
+#[AsMessage]
 class CreateShippingAddressMessage
 {
     use ChangeShippingAddressMessageTrait;

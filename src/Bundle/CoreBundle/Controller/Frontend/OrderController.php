@@ -83,7 +83,7 @@ class OrderController extends AbstractController
             return $this->redirectToRoute('cart');
         }
 
-        $createPaymentMessage = new CreatePaymentMessage($orderCart);
+        $createPaymentMessage = new CreatePaymentMessage($orderCart->getId());
         $form = $this->createForm(OrderType::class, $createPaymentMessage);
 
         $form->handleRequest($request);

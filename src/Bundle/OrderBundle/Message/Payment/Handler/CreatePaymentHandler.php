@@ -2,7 +2,9 @@
 
 namespace App\Bundle\OrderBundle\Message\Payment\Handler;
 
+use App\Bundle\OrderBundle\Entity\Enum\PaymentMethod;
 use App\Bundle\OrderBundle\Entity\Enum\PaymentStatusTransitions;
+use App\Bundle\OrderBundle\Entity\Order;
 use App\Bundle\OrderBundle\Entity\Payment;
 use App\Bundle\OrderBundle\Message\Payment\CreatePaymentMessage;
 use App\Bundle\OrderBundle\Service\TinkoffClient;
@@ -21,8 +23,10 @@ class CreatePaymentHandler
 
     public function __invoke(CreatePaymentMessage $message): PaymentResponse
     {
-        $paymentResponse = $this->tinkoffClient->initPayment($message->getOrder(), 'Оплата заказа #' . $message->getOrder()->getId());
-        $payment = $this->createPayment($message);
+        $order = $this->entityManager->getRepository(Order::class)->find($message->getOrderId());
+
+        $paymentResponse = $this->tinkoffClient->initPayment($order, 'Оплата заказа #' . $order->getId());
+        $payment = $this->createPayment($order, $message->getPaymentMethod());
 
         if ($paymentResponse->isSuccess()) {
             $this->transactionService->createTransaction($payment, $paymentResponse);
@@ -36,9 +40,9 @@ class CreatePaymentHandler
         return $paymentResponse;
     }
 
-    private function createPayment(CreatePaymentMessage $message): Payment
+    private function createPayment(Order $order, PaymentMethod $paymentMethod): Payment
     {
-        $payment = new Payment($message->getOrder(), $message->getPaymentMethod());
+        $payment = new Payment($order, $paymentMethod);
 
         $this->entityManager->persist($payment);
         $this->entityManager->flush();

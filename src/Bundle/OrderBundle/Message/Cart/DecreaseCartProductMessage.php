@@ -3,9 +3,9 @@
 namespace App\Bundle\OrderBundle\Message\Cart;
 
 use App\Bundle\CoreBundle\Validator\Constraints\EntityExists\EntityExists;
-use Symfony\Component\Messenger\Attribute\Message;
+use Symfony\Component\Messenger\Attribute\AsMessage;
 
-#[Message]
+#[AsMessage]
 class DecreaseCartProductMessage
 {
     #[EntityExists(message: "Пользователь не найден!", entityClass: "\App\Bundle\CoreBundle\Entity\User")]
