@@ -107,7 +107,7 @@ final class AddProductToCartTest extends KernelTestCase
     {
         return $this->pantherBrowser()
             ->visit('/login')
-            ->fillField('username', $email)
+            ->fillField('email', $email)
             ->fillField('password', $password)
             ->click('Sign in')
         ;

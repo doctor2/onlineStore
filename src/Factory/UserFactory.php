@@ -49,6 +49,7 @@ final class UserFactory extends PersistentProxyObjectFactory
             'password' => '',
             'roles' => [],
             'username' => self::faker()->userName(),
+            'isVerified' => 1
         ];
     }
 
