@@ -91,16 +91,44 @@ class Category
         return $this;
     }
 
-    public function getRoot(): ?self
+    public function getRoot(): ?int
     {
         return $this->root;
     }
 
-    public function setRoot(?self $root): static
+    public function setRoot(int $root): void
     {
         $this->root = $root;
+    }
 
-        return $this;
+    public function getLevel(): int
+    {
+        return $this->level;
+    }
+
+    public function setLevel(int $level): void
+    {
+        $this->level = $level;
+    }
+
+    public function getLeft(): int
+    {
+        return $this->left;
+    }
+
+    public function setLeft(int $left): void
+    {
+        $this->left = $left;
+    }
+
+    public function getRight(): int
+    {
+        return $this->right;
+    }
+
+    public function setRight(int $right): void
+    {
+        $this->right = $right;
     }
 
     public function getParent(): ?self
@@ -180,7 +208,7 @@ class Category
     {
         if (!$this->products->contains($product)) {
             $this->products->add($product);
-            $product->setCategoty($this);
+            $product->setCategory($this);
         }
 
         return $this;
@@ -190,8 +218,8 @@ class Category
     {
         if ($this->products->removeElement($product)) {
             // set the owning side to null (unless already changed)
-            if ($product->getCategoty() === $this) {
-                $product->setCategoty(null);
+            if ($product->getCategory() === $this) {
+                $product->setCategory(null);
             }
         }
 
