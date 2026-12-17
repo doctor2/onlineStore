@@ -4,8 +4,8 @@ namespace App\Bundle\OrderBundle\Entity\Enum;
 
 enum PaymentStatus: string
 {
-    case PENDING = 'pending';
-    case PROCESSING = 'processing';
+    case INITIATED = 'initiated';
+    case AWAITING_RESULT = 'awaiting_result';
     case COMPLETED = 'completed';
     case FAILED = 'failed';
 }

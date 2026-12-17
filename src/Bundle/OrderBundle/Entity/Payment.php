@@ -35,6 +35,9 @@ class Payment
     #[ORM\Column(enumType: PaymentMethod::class, length: 50)]
     private ?PaymentMethod $paymentMethod = null;
 
+    #[ORM\Column(length: 100, nullable: false)]
+    private ?string $paymentIntentId = null;
+
     #[ORM\Column]
     private ?\DateTimeImmutable $createdAt = null;
 
@@ -47,12 +50,13 @@ class Payment
     #[ORM\OneToMany(targetEntity: Transaction::class, mappedBy: 'payment')]
     private Collection $transactions;
 
-    public function __construct(Order $order, PaymentMethod $paymentMethod)
+    public function __construct(Order $order, PaymentMethod $paymentMethod, string $paymentIntentId)
     {
         $this->order = $order;
         $this->amount = $order->getTotalAmount();
-        $this->status = PaymentStatus::PENDING;
+        $this->status = PaymentStatus::INITIATED;
         $this->paymentMethod = $paymentMethod;
+        $this->paymentIntentId = $paymentIntentId;
 
         $this->transactions = new ArrayCollection();
     }
@@ -108,6 +112,16 @@ class Payment
         return $this;
     }
 
+    public function getPaymentIntentId(): ?string
+    {
+        return $this->paymentIntentId;
+    }
+
+    public function canBeCreated(string $paymentIntentId): bool
+    {
+        return $this->paymentIntentId === $paymentIntentId;
+    }
+
     #[ORM\PrePersist]
     public function onPrePersist(): void
     {
@@ -143,7 +157,7 @@ class Payment
     {
         if (!$this->transactions->contains($transaction)) {
             $this->transactions->add($transaction);
-            $transaction->setOrder($this);
+            $transaction->setPayment($this);
         }
 
         return $this;
@@ -153,8 +167,8 @@ class Payment
     {
         if ($this->transactions->removeElement($transaction)) {
             // set the owning side to null (unless already changed)
-            if ($transaction->getOrder() === $this) {
-                $transaction->setOrder(null);
+            if ($transaction->getPayment() === $this) {
+                $transaction->setPayment(null);
             }
         }
 

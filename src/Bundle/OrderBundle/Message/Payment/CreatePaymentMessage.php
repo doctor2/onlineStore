@@ -16,8 +16,11 @@ class CreatePaymentMessage
     #[EntityExists(message: "Заказ не найден!", entityClass: "\App\Bundle\OrderBundle\Entity\Order")]
     private int $orderId;
 
-    public function __construct(int $orderId) {
+    private string $paymentIntentId;
+
+    public function __construct(int $orderId, string $paymentIntentId) {
         $this->orderId = $orderId;
+        $this->paymentIntentId = $paymentIntentId;
     }
 
     public function getPaymentMethod(): PaymentMethod
@@ -28,5 +31,10 @@ class CreatePaymentMessage
     public function getOrderId(): int
     {
         return $this->orderId;
+    }
+
+    public function getPaymentIntentId(): string
+    {
+        return $this->paymentIntentId;
     }
 }

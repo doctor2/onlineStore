@@ -24,13 +24,37 @@ class Transaction
     private ?int $amount = null;
 
     #[ORM\Column(enumType: TransactionStatus::class, length: 50)]
-    private ?string $status = null;
+    private ?TransactionStatus $status = null;
 
-    #[ORM\Column(length: 50)]
+    #[ORM\Column(length: 50, nullable: true, unique: true)]
+    private ?string $tinkoffOrderId = null;
+
+    #[ORM\Column(length: 50, nullable: true)]
     private ?string $externalId = null;
 
+    #[ORM\Column(length: 50, nullable: true)]
+    private ?string $tinkoffStatus = null;
+
+    #[ORM\Column(type: 'datetime_immutable', nullable: true)]
+    private ?\DateTimeImmutable $claimedAt = null;
+
+    #[ORM\Column(type: 'integer', options: ['default' => 60])]
+    private int $leaseTtlSeconds = 60;
+
+    #[ORM\Column(type: 'integer', nullable: true)]
+    private ?int $attemptNumber = null;
+
+    #[ORM\Column(type: 'integer', options: ['default' => 0])]
+    private int $version = 0;
+
+    #[ORM\Column(type: 'boolean', options: ['default' => false])]
+    private bool $isRetry = false;
+
+    #[ORM\Column(type: 'integer', nullable: true)]
+    private ?int $errorCode = null;
+
     #[ORM\Column(length: 255, nullable: true)]
-    private ?string $description = null;
+    private ?string $errorMessage = null;
 
     #[ORM\Column]
     private ?\DateTimeImmutable $createdAt = null;
@@ -38,12 +62,14 @@ class Transaction
     #[ORM\Column]
     private ?\DateTimeImmutable $updatedAt = null;
 
-    public function __construct(Payment $payment, string $externalId)
+    public function __construct(Payment $payment, string $tinkoffOrderId, int $attemptNumber = 1, bool $isRetry = false)
     {
         $this->payment = $payment;
         $this->amount = $payment->getAmount();
-        $this->status = TransactionStatus::PENDING;
-        $this->externalId = $externalId;
+        $this->status = TransactionStatus::READY_TO_INIT;
+        $this->tinkoffOrderId = $tinkoffOrderId;
+        $this->attemptNumber = $attemptNumber;
+        $this->isRetry = $isRetry;
     }
 
     public function getId(): ?int
@@ -75,12 +101,12 @@ class Transaction
         return $this;
     }
 
-    public function getStatus(): ?string
+    public function getStatus(): ?TransactionStatus
     {
         return $this->status;
     }
 
-    public function setStatus(string $status): static
+    public function setStatus(?TransactionStatus $status): static
     {
         $this->status = $status;
 
@@ -92,14 +118,186 @@ class Transaction
         return $this->externalId;
     }
 
+    public function setExternalId(?string $externalId): static
+    {
+        $this->externalId = $externalId;
+
+        return $this;
+    }
+
     public function getDescription(): ?string
     {
         return $this->description;
     }
 
+    public function getAttemptNumber(): ?int
+    {
+        return $this->attemptNumber;
+    }
+
+    public function setAttemptNumber(int $attemptNumber): static
+    {
+        $this->attemptNumber = $attemptNumber;
+
+        return $this;
+    }
+
+    public function isRetry(): bool
+    {
+        return $this->isRetry;
+    }
+
+    public function setIsRetry(bool $isRetry): static
+    {
+        $this->isRetry = $isRetry;
+
+        return $this;
+    }
+
+    public function getVersion(): int
+    {
+        return $this->version;
+    }
+
+    public function incrementVersion(): static
+    {
+        $this->version++;
+
+        return $this;
+    }
+
+    public function getErrorCode(): ?int
+    {
+        return $this->errorCode;
+    }
+
+    public function setErrorCode(?int $errorCode): static
+    {
+        $this->errorCode = $errorCode;
+
+        return $this;
+    }
+
+    public function getErrorMessage(): ?string
+    {
+        return $this->errorMessage;
+    }
+
+    public function setErrorMessage(?string $errorMessage): static
+    {
+        $this->errorMessage = $errorMessage;
+
+        return $this;
+    }
+
     public function setDescription(?string $description): static
     {
         $this->description = $description;
+
+        return $this;
+    }
+
+    public function getTinkoffOrderId(): ?string
+    {
+        return $this->tinkoffOrderId;
+    }
+
+    public function setTinkoffOrderId(string $tinkoffOrderId): static
+    {
+        $this->tinkoffOrderId = $tinkoffOrderId;
+
+        return $this;
+    }
+
+    public function getTinkoffStatus(): ?string
+    {
+        return $this->tinkoffStatus;
+    }
+
+    public function setTinkoffStatus(?string $tinkoffStatus): static
+    {
+        $this->tinkoffStatus = $tinkoffStatus;
+
+        return $this;
+    }
+
+    public function getClaimedAt(): ?\DateTimeImmutable
+    {
+        return $this->claimedAt;
+    }
+
+    public function setClaimedAt(?\DateTimeImmutable $claimedAt): static
+    {
+        $this->claimedAt = $claimedAt;
+
+        return $this;
+    }
+
+    public function getLeaseTtlSeconds(): int
+    {
+        return $this->leaseTtlSeconds;
+    }
+
+    public function setLeaseTtlSeconds(int $leaseTtlSeconds): static
+    {
+        $this->leaseTtlSeconds = $leaseTtlSeconds;
+
+        return $this;
+    }
+
+    public function canClaim(): bool
+    {
+        if ($this->status === TransactionStatus::READY_TO_INIT) {
+            return true;
+        }
+
+        if (in_array($this->status, [TransactionStatus::INIT_IN_FLIGHT, TransactionStatus::INIT_UNKNOWN], true) && $this->isLeaseExpired()) {
+            return true;
+        }
+
+        return false;
+    }
+
+    public function canReclaim(): bool
+    {
+        return $this->status === TransactionStatus::INIT_IN_FLIGHT && $this->isLeaseExpired();
+    }
+
+    public function isLeaseExpired(): bool
+    {
+        if ($this->claimedAt === null) {
+            return true;
+        }
+
+        return $this->claimedAt->getTimestamp() + $this->leaseTtlSeconds < time();
+    }
+
+    public function markInFlight(): static
+    {
+        $this->status = TransactionStatus::INIT_IN_FLIGHT;
+        $this->claimedAt = new \DateTimeImmutable();
+        $this->incrementVersion();
+
+        return $this;
+    }
+
+    public function markInitSuccess(): static
+    {
+        $this->status = TransactionStatus::INIT_SUCCESS;
+
+        return $this;
+    }
+
+    public function markInitUnknown(): static
+    {
+        $this->status = TransactionStatus::INIT_UNKNOWN;
+
+        return $this;
+    }
+
+    public function markInitFailed(): static
+    {
+        $this->status = TransactionStatus::INIT_FAILED;
 
         return $this;
     }

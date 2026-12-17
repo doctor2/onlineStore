@@ -14,11 +14,23 @@ class PaymentResponse
     public ?string $paymentId = null;
     #[SerializedName('PaymentURL')]
     public ?string $paymentURL = null;
+    #[SerializedName('Status')]
+    public ?string $status = null;
     public ?string $errorMessage = null;
+
+    public function isInitUnknown(): bool
+    {
+        return $this->success === null && $this->errorCode === null && $this->paymentId === null;
+    }
+
+    public function isUncertain(): bool
+    {
+        return $this->success === null;
+    }
 
     public function isSuccess(): ?bool
     {
-        return $this->Success;
+        return $this->success;
     }
 
     public function getErrorMessage(): ?string
@@ -38,5 +50,10 @@ class PaymentResponse
     public function getPaymentId(): ?string
     {
         return $this->paymentId;
+    }
+
+    public function getErrorCode(): ?int
+    {
+        return $this->errorCode;
     }
 }

@@ -28,3 +28,13 @@ services:
             - '%env(TINKOFF_MERCHANT_PASS)%'
             - '%env(TINKOFF_MERCHANT_EMAIL)%'
             - '%env(TINKOFF_MERCHANT_PHONE)%'
+
+    App\Bundle\OrderBundle\Service\TinkoffWebhookService:
+        arguments:
+            - null
+            - null
+            - null
+            - null
+            - null
+            - '%env(TINKOFF_MERCHANT_PASS)%'
+            - '%env(TINKOFF_TERMINAL_KEY)%'

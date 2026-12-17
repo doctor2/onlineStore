@@ -5,6 +5,8 @@ namespace App\Bundle\CoreBundle\Controller\Frontend;
 
 use App\Bundle\OrderBundle\Entity\Order;
 use App\Bundle\OrderBundle\Entity\Payment;
+use App\Bundle\OrderBundle\Entity\Enum\OrderStatus;
+use App\Bundle\OrderBundle\Entity\Enum\OrderStatusTransitions;
 use App\Bundle\OrderBundle\Message\Payment\CreatePaymentMessage;
 use App\Bundle\OrderBundle\Message\Payment\RetryPaymentMessage;
 use App\Bundle\OrderBundle\Message\ShippingAddress\CreateShippingAddressMessage;
@@ -12,6 +14,7 @@ use App\Bundle\OrderBundle\Message\ShippingAddress\UpdateShippingAddressMessage;
 use App\Bundle\OrderBundle\Form\OrderType;
 use App\Bundle\OrderBundle\Form\ShippingAddressType;
 use App\Bundle\OrderBundle\Service\GetOrderCartService;
+use App\Abstraction\StateMachine\StateMachineInterface;
 use Symfony\Bundle\FrameworkBundle\Controller\AbstractController;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
@@ -24,7 +27,7 @@ class OrderController extends AbstractController
 {
     use HandleTrait;
 
-    public function __construct(MessageBusInterface $messageBus)
+    public function __construct(MessageBusInterface $messageBus, private StateMachineInterface $stateMachine)
     {
         $this->messageBus = $messageBus;
     }
@@ -83,7 +86,22 @@ class OrderController extends AbstractController
             return $this->redirectToRoute('cart');
         }
 
-        $createPaymentMessage = new CreatePaymentMessage($orderCart->getId());
+        // Запрет оплаты уже оплаченного или отменённого заказа
+        if ($orderCart->getStatus() === OrderStatus::PAID->value || $orderCart->getStatus() === OrderStatus::CANCELED->value) {
+            return $this->redirectToRoute('cart');
+        }
+
+        // Перевод заказа в PENDING перед началом платежной операции
+        if ($orderCart->getStatus() === OrderStatus::CART->value) {
+            $this->stateMachine->apply($orderCart, OrderStatusTransitions::GRAPH, OrderStatusTransitions::TRANSITION_PENDING);
+        }
+
+        $data = random_bytes(16);
+        $data[6] = chr(ord($data[6]) & 0x0f | 0x40);
+        $data[8] = chr(ord($data[8]) & 0x3f | 0x80);
+        $paymentIntentId = vsprintf('%s%s-%s-%s-%s-%s%s%s', str_split(bin2hex($data), 4));
+
+        $createPaymentMessage = new CreatePaymentMessage($orderCart->getId(), $paymentIntentId);
         $form = $this->createForm(OrderType::class, $createPaymentMessage);
 
         $form->handleRequest($request);

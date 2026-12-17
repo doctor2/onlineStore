@@ -44,19 +44,19 @@ framework:
             supports:
                 - App\Bundle\OrderBundle\Entity\Payment
             initial_marking:
-                - pending
+                - initiated
             places:
-                - pending
-                - processing
+                - initiated
+                - awaiting_result
                 - completed
                 - failed
             transitions:
-                !php/const App\Bundle\OrderBundle\Entity\Enum\PaymentStatusTransitions::TRANSITION_PROCESS:
-                    from: pending
-                    to: processing
+                !php/const App\Bundle\OrderBundle\Entity\Enum\PaymentStatusTransitions::TRANSITION_INIT:
+                    from: initiated
+                    to: awaiting_result
                 !php/const App\Bundle\OrderBundle\Entity\Enum\PaymentStatusTransitions::TRANSITION_COMPLETE:
-                    from: processing
+                    from: awaiting_result
                     to: completed
                 !php/const App\Bundle\OrderBundle\Entity\Enum\PaymentStatusTransitions::TRANSITION_FAIL:
-                    from: [ pending, processing ]
+                    from: [ initiated, awaiting_result ]
                     to: failed

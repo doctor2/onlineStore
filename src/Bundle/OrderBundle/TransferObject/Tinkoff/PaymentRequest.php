@@ -6,16 +6,17 @@ class PaymentRequest
 {
     private string $terminalKey;
     private int $amount;
-    private int $orderId;
+    private string $orderId;
     private string $description;
     private CustomerData $data;
     private string $paymentMethod;
     private string $successURL;
     private string $failURL;
+    private ?string $notificationURL = null;
     private ReceiptData $receipt;
     private string $token;
 
-    public function __construct(string $terminalKey, string $merchantPass, int $amount, int $orderId, string $description, string $successURL, string $failURL)
+    public function __construct(string $terminalKey, string $merchantPass, int $amount, string $orderId, string $description, string $successURL, string $failURL, ?string $notificationURL = null)
     {
         $this->terminalKey = $terminalKey;
         $this->amount = $amount;
@@ -25,6 +26,7 @@ class PaymentRequest
         $this->paymentMethod = 'CreditCard'; // Устанавливаем метод оплаты по умолчанию
         $this->successURL = $successURL;
         $this->failURL = $failURL;
+        $this->notificationURL = $notificationURL;
         $this->receipt = new ReceiptData(); // Инициализируем класс квитанции
         $this->token = $this->getToken($merchantPass);
     }
@@ -47,32 +49,51 @@ class PaymentRequest
 
     private function getToken(string $merchantPass): string
     {
-        $sortedByKeys = [
+        // Формируем параметры подписи из всех топ-уровневых полей запроса,
+        // исключая Token, Data (вложенный объект) и Receipt (вложенный объект),
+        // добавляя Password. Состав параметров совпадает с toArray().
+        $params = [
             'TerminalKey' => $this->terminalKey,
             'Amount' => $this->amount,
             'OrderId' => $this->orderId,
             'Description' => $this->description,
-            'Password' => $merchantPass
+            'PayType' => 'O',
+            'PaymentMethod' => $this->paymentMethod,
+            'SuccessURL' => $this->successURL,
+            'FailURL' => $this->failURL,
         ];
 
-        ksort($sortedByKeys);
+        if ($this->notificationURL !== null) {
+            $params['NotificationURL'] = $this->notificationURL;
+        }
 
-        return hash('sha256', implode( '', array_values($sortedByKeys)));
+        $params['Password'] = $merchantPass;
+
+        ksort($params);
+
+        return hash('sha256', implode('', array_values($params)));
     }
 
     public function toArray(): array
     {
-        return [
+        $data = [
             'TerminalKey' => $this->terminalKey,
             'Amount' => $this->amount,
             'OrderId' => $this->orderId,
             'Description' => $this->description,
             'Token' => $this->token,
+            'PayType' => 'O',
             'Data' => $this->data->toArray(),
             'PaymentMethod' => $this->paymentMethod,
             'SuccessURL' => $this->successURL,
             'FailURL' => $this->failURL,
             'Receipt' => $this->receipt->toArray(),
         ];
+
+        if ($this->notificationURL !== null) {
+            $data['NotificationURL'] = $this->notificationURL;
+        }
+
+        return $data;
     }
 }
