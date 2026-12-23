@@ -125,11 +125,6 @@ class Transaction
         return $this;
     }
 
-    public function getDescription(): ?string
-    {
-        return $this->description;
-    }
-
     public function getAttemptNumber(): ?int
     {
         return $this->attemptNumber;
@@ -186,13 +181,6 @@ class Transaction
     public function setErrorMessage(?string $errorMessage): static
     {
         $this->errorMessage = $errorMessage;
-
-        return $this;
-    }
-
-    public function setDescription(?string $description): static
-    {
-        $this->description = $description;
 
         return $this;
     }

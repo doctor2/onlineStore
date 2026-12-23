@@ -18,6 +18,7 @@ use App\Abstraction\StateMachine\StateMachineInterface;
 use Symfony\Bundle\FrameworkBundle\Controller\AbstractController;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
+use Symfony\Component\HttpFoundation\Session\SessionInterface;
 use Symfony\Component\Messenger\HandleTrait;
 use Symfony\Component\Messenger\MessageBusInterface;
 use Symfony\Component\Routing\Annotation\Route;
@@ -80,7 +81,7 @@ class OrderController extends AbstractController
     }
 
     #[Route('/order/{id}/payment', name: 'order_payment')]
-    public function payment(?Order $orderCart, Request $request, AuthorizationCheckerInterface $authChecker): Response
+    public function payment(?Order $orderCart, Request $request, AuthorizationCheckerInterface $authChecker, SessionInterface $session): Response
     {
         if (!$authChecker->isGranted('EDIT_SHIPPING_ADDRESS', $orderCart)) {
             return $this->redirectToRoute('cart');
@@ -91,25 +92,41 @@ class OrderController extends AbstractController
             return $this->redirectToRoute('cart');
         }
 
-        // Перевод заказа в PENDING перед началом платежной операции
-        if ($orderCart->getStatus() === OrderStatus::CART->value) {
-            $this->stateMachine->apply($orderCart, OrderStatusTransitions::GRAPH, OrderStatusTransitions::TRANSITION_PENDING);
+        // P1.2: стабильный ключ идемпотентности на одну checkout-операцию.
+        // Генерируется один раз, хранится в сессии, повторный submit использует прежний ключ.
+        $paymentIntentKey = 'payment_intent_' . $orderCart->getId();
+        if (!$session->has($paymentIntentKey)) {
+            $data = random_bytes(16);
+            $data[6] = chr(ord($data[6]) & 0x0f | 0x40);
+            $data[8] = chr(ord($data[8]) & 0x3f | 0x80);
+            $paymentIntentId = vsprintf('%s%s-%s-%s-%s-%s%s%s', str_split(bin2hex($data), 4));
+            $session->set($paymentIntentKey, $paymentIntentId);
+        } else {
+            $paymentIntentId = $session->get($paymentIntentKey);
         }
-
-        $data = random_bytes(16);
-        $data[6] = chr(ord($data[6]) & 0x0f | 0x40);
-        $data[8] = chr(ord($data[8]) & 0x3f | 0x80);
-        $paymentIntentId = vsprintf('%s%s-%s-%s-%s-%s%s%s', str_split(bin2hex($data), 4));
 
         $createPaymentMessage = new CreatePaymentMessage($orderCart->getId(), $paymentIntentId);
         $form = $this->createForm(OrderType::class, $createPaymentMessage);
 
         $form->handleRequest($request);
         if ($form->isSubmitted() && $form->isValid()) {
+            // P1.1: перевод в PENDING только после валидной submitted-формы.
+            // GET и invalid form не меняют Order.
+            if ($orderCart->getStatus() === OrderStatus::CART->value) {
+                $this->stateMachine->apply($orderCart, OrderStatusTransitions::GRAPH, OrderStatusTransitions::TRANSITION_PENDING);
+            }
+
             $paymentResponse = $this->handle($createPaymentMessage);
 
-            if ($paymentResponse->isSuccess()){
-                return $this->redirect($paymentResponse->getPaymentUrl());
+            if ($paymentResponse->isSuccess()) {
+                // P1.4: duplicate intent не должен возвращать success без URL.
+                $paymentUrl = $paymentResponse->getPaymentUrl();
+                if ($paymentUrl === null) {
+                    $this->addFlash('info', 'Оплата уже выполняется.');
+                    return $this->redirectToRoute('cart');
+                }
+
+                return $this->redirect($paymentUrl);
             } else {
                 $this->addFlash('error', $paymentResponse->getErrorMessage());
             }

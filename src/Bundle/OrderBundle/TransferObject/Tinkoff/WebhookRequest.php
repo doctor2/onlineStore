@@ -6,31 +6,39 @@ use Symfony\Component\Serializer\Attribute\SerializedName;
 
 readonly class WebhookRequest
 {
-    #[SerializedName('PaymentId')]
-    public string $paymentId;
+    public const array ALLOWED_FIELDS = [
+        'PaymentId', 'Status', 'Success', 'OrderId', 'Token',
+        'Amount', 'TerminalKey', 'ErrorCode',
+    ];
 
-    #[SerializedName('Status')]
-    public ?string $status;
+    public function __construct(
+        #[SerializedName('PaymentId')]
+        public ?string $paymentId = null,
 
-    #[SerializedName('Success')]
-    public ?bool $success;
+        #[SerializedName('Status')]
+        public ?string $status = null,
 
-    #[SerializedName('OrderId')]
-    public ?string $orderId;
+        #[SerializedName('Success')]
+        public ?bool $success = null,
 
-    #[SerializedName('Token')]
-    public ?string $token;
+        #[SerializedName('OrderId')]
+        public ?string $orderId = null,
 
-    #[SerializedName('Amount')]
-    public ?int $amount;
+        #[SerializedName('Token')]
+        public ?string $token = null,
 
-    #[SerializedName('TerminalKey')]
-    public ?string $terminalKey;
+        #[SerializedName('Amount')]
+        public ?int $amount = null,
 
-    #[SerializedName('ErrorCode')]
-    public ?int $errorCode;
+        #[SerializedName('TerminalKey')]
+        public ?string $terminalKey = null,
 
-    public function getPaymentId(): string
+        #[SerializedName('ErrorCode')]
+        public ?int $errorCode = null,
+    ) {
+    }
+
+    public function getPaymentId(): ?string
     {
         return $this->paymentId;
     }

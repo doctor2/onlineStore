@@ -4,7 +4,9 @@ namespace App\Bundle\CoreBundle\Controller\Api;
 
 use App\Bundle\OrderBundle\Service\TinkoffWebhookService;
 use App\Bundle\OrderBundle\TransferObject\Tinkoff\WebhookRequest;
+use App\Bundle\OrderBundle\TransferObject\Tinkoff\WebhookRequestFactory;
 use Symfony\Bundle\FrameworkBundle\Controller\AbstractController;
+use InvalidArgumentException;
 use Symfony\Component\HttpFoundation\JsonResponse;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
@@ -21,21 +23,15 @@ final class TinkoffWebhookController extends AbstractController
     #[Route('/api/v1/payment-webhook', name: 'tinkoff_webhook', methods: ['POST'])]
     public function notify(Request $request): Response
     {
-        $rawPayload = json_decode($request->getContent(), true);
+        $json = $request->getContent();
 
-        if ($rawPayload === null && json_last_error() !== JSON_ERROR_NONE) {
-            return new Response('Invalid JSON', Response::HTTP_BAD_REQUEST);
+        try {
+            $rawPayload = WebhookRequestFactory::validateJson($json);
+        } catch (InvalidArgumentException $e) {
+            return new Response($e->getMessage(), Response::HTTP_BAD_REQUEST);
         }
 
-        $webhookRequest = new WebhookRequest();
-        // Map fields from raw payload to DTO
-        $ref = new \ReflectionClass($webhookRequest);
-        foreach ($rawPayload as $key => $value) {
-            $property = $ref->getProperty($key);
-            if ($property) {
-                $property->setValue($webhookRequest, $value);
-            }
-        }
+        $webhookRequest = (new WebhookRequestFactory())->create($rawPayload);
 
         try {
             $this->tinkoffWebhookService->processWebhook($webhookRequest, $rawPayload);

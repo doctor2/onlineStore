@@ -14,6 +14,7 @@ use App\Bundle\OrderBundle\TransferObject\Tinkoff\GetStateResponse;
 use App\Abstraction\StateMachine\StateMachineInterface;
 use Doctrine\ORM\EntityManagerInterface;
 use Doctrine\ORM\LockMode;
+use Psr\Log\LoggerInterface;
 
 class PaymentRecoveryService
 {
@@ -23,14 +24,13 @@ class PaymentRecoveryService
     public function __construct(
         private TinkoffClient $tinkoffClient,
         private EntityManagerInterface $entityManager,
-        private StateMachineInterface $stateMachine
+        private StateMachineInterface $stateMachine,
+        private LoggerInterface $logger,
     ) {
     }
 
     public function recoverStuckPayments(): array
     {
-        error_log("DEBUG recoverStuckPayments called");
-
         $results = [];
 
         // Находим Transaction в статусе init_in_flight с истёкшим lease или init_unknown
@@ -93,22 +93,18 @@ class PaymentRecoveryService
         }
 
         $tinkoffOrderId = $transaction->getTinkoffOrderId();
-        error_log("DEBUG tinkoffOrderId=" . var_export($tinkoffOrderId, true));
 
         if ($tinkoffOrderId === null) {
             return 'no_tinkoff_order_id';
         }
 
-        error_log("DEBUG calling checkOrder");
         $checkOrderResponse = $this->tinkoffClient->checkOrder($tinkoffOrderId);
-        error_log("DEBUG checkOrder success=" . var_export($checkOrderResponse->isSuccess(), true));
 
         if (!$checkOrderResponse->isSuccess()) {
             return 'check_order_failed: ' . $checkOrderResponse->message;
         }
 
         $payments = $checkOrderResponse->getPayments();
-        error_log("DEBUG payments count=" . count($payments));
 
         if (count($payments) === 0) {
             return 'no_operations_found';
@@ -119,21 +115,20 @@ class PaymentRecoveryService
         }
 
         $tinkoffPaymentId = $payments[0]->getPaymentId();
-        error_log("DEBUG tinkoffPaymentId=" . var_export($tinkoffPaymentId, true));
 
         if ($tinkoffPaymentId === null) {
             return 'no_payment_id';
         }
 
-        error_log("DEBUG calling getState");
         $getStateResponse = $this->tinkoffClient->getState($tinkoffPaymentId);
-        error_log("DEBUG getState success=" . var_export($getStateResponse->isSuccess(), true) . " status=" . var_export($getStateResponse->getStatus(), true));
 
         if (!$getStateResponse->isSuccess()) {
             return 'get_state_failed: ' . $getStateResponse->message;
         }
 
-        error_log("DEBUG about to call updateFromGetState, claimedVersion=$claimedVersion");
+        $this->logger->debug('DEBUG about to call updateFromGetState', [
+            'claimed_version' => $claimedVersion
+        ]);
 
         $this->updateFromGetState($transaction, $getStateResponse, $claimedVersion);
 
@@ -142,8 +137,6 @@ class PaymentRecoveryService
 
     private function updateFromGetState(Transaction $transaction, GetStateResponse $response, int $claimedVersion): void
     {
-        error_log("DEBUG updateFromGetState called, claimedVersion=$claimedVersion, txVersion=" . $transaction->getVersion());
-
         $conn = $this->entityManager->getConnection();
         $conn->beginTransaction();
 
@@ -179,8 +172,6 @@ class PaymentRecoveryService
 
     private function confirmPayment(Transaction $transaction, Payment $payment): void
     {
-        error_log("DEBUG confirmPayment called, status=" . $payment->getStatus());
-
         if ($payment->getStatus() === PaymentStatus::COMPLETED) {
             return;
         }
@@ -188,11 +179,10 @@ class PaymentRecoveryService
         $wasFailed = $payment->getStatus() === PaymentStatus::FAILED;
 
         if ($wasFailed) {
-            error_log(sprintf(
-                'PAYMENT_ANOMALY: payment=%d order=%d local=FAILED but tinkoff=CONFIRMED',
-                $payment->getId(),
-                $payment->getOrder()->getId()
-            ));
+            $this->logger->critical('PAYMENT_ANOMALY: local=FAILED but tinkoff=CONFIRMED', [
+                'payment_id' => $payment->getId(),
+                'order_id' => $payment->getOrder()->getId(),
+            ]);
         }
 
         if (!$this->stateMachine->can($payment, PaymentStatusTransitions::GRAPH, PaymentStatusTransitions::TRANSITION_COMPLETE)) {

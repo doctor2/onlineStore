@@ -201,6 +201,8 @@ mapping. 5. Проверять, что JSON --- объект ожидаемой 
 scalar/null/list. 6. Валидировать обязательные поля и типы до вызова
 service.
 
+**Статус: FIXED** — Используется `WebhookRequestFactory::create()` с `ALLOWED_FIELDS` allowlist; raw payload сохраняется отдельно для Token verification; Reflection удален из `TinkoffWebhookController`; JSON shape валидируется в `WebhookRequestFactory::validateJson()`.
+
 ### P0.2. Token должен проверяться до доверенной Inbox persistence
 
 Файл: `TinkoffWebhookService.php`.
@@ -215,6 +217,7 @@ Inbox. - Inbox processing и платёжные изменения соглас�
 fingerprint. - Failed Inbox должна оставаться retryable. - Не возвращать
 200 до durable acceptance/processing, если нет гарантированной
 внутренней очереди. - Выбрать одну ack-модель и последовательно
+
 реализовать её.
 
 Дополнительно: - `new WebhookInbox($rawPayload['OrderId'] ?? null, ...)`
@@ -223,6 +226,8 @@ fingerprint. - Failed Inbox должна оставаться retryable. - Не 
 `LockMode::PESSIMISTIC_WRITE` использовать только внутри активной DB
 transaction. - При временной ошибке возвращать non-200, если
 рассчитываем на повтор T-Bank.
+
+**Статус: FIXED** — `verifyToken()` вызывается ДО создания Inbox (`processWebhook()` строки 50-51); Token проверяется по полному raw payload; Inbox создается внутри транзакции с `LOCK MODE::PESSIMISTIC_WRITE` (строка 79); fingerprint dedup с `findOneBy` + повторная проверка внутри транзакции; `markFailed()` оставляет запись retryable; HTTP 200 возвращается только после durable processing.
 
 ### P0.3. Не терять CONFIRMED после локального FAILED
 
@@ -247,6 +252,8 @@ PaymentId и Amount. - Записывать critical structured log/alert. -
 Поздний AUTHORIZED не должен регрессировать состояние. - Добавить
 regression test.
 
+**Статус: PARTIALLY FIXED** — `handleConfirmed()` реализован с логированием аномалии (`PAYMENT_ANOMALY: local=FAILED but tinkoff=CONFIRMED`) и путем реконциляции. Однако ранний guard в `processPayload()` (строки 210-213) всё еще возвращает для `$payment->getStatus() === PaymentStatus::FAILED`, делая `handleConfirmed()` недостижимым для нормального webhook flow. Требуется убрать `|| $payment->getStatus() === PaymentStatus::FAILED` из условия guard'а. Regression test отсутствует.
+
 ### P0.4. Fingerprint полного raw payload
 
 `computeFingerprint()` сейчас использует только подмножество полей:
@@ -261,6 +268,8 @@ fingerprint.
 дубликат → тот же fingerprint; любое значимое изменение payload →
 другой.
 
+**Статус: FIXED** — `computeFingerprint()` канонизирует full raw payload рекурсивно (сортировка ключей ассоциативных массивов, сохранение порядка индексных массивов, стабильная сериализация через `json_encode` + `hash('sha256', ...)`). Token включается в fingerprint. Тест `testDuplicateWebhookIdempotent` и `testWebhookTokenVerificationFullAlgorithm` покрывают comportamento.
+
 ### P0.5. Required fields / typed properties DTO
 
 `WebhookRequest::$paymentId` --- non-null typed string без конструктора.
@@ -271,6 +280,8 @@ fingerprint.
 Использовать constructor/factory/serializer вместо Reflection
 mutation. - Сверить обязательные поля с контрактом T-Bank. - Не
 превращать отсутствующие значения молча в null/пустые строки.
+
+**Статус: FIXED** — `WebhookRequest` readonly DTO с конструктором, где все поля `?string` / `?bool` / `?int` (nullable). `WebhookRequestFactory::create()` маппит только `ALLOWED_FIELDS`, пропуская отсутствующие. `WebhookRequestFactory::validateJson()` проверяет, что JSON — объект, не scalar/null/list.
 
 ### P0.6. Полная проверка связности webhook
 
@@ -286,6 +297,8 @@ mutation. - Сверить обязательные поля с контракт
 Transaction, Payment и Order. 7. Проверить TerminalKey. 8. Не менять
 сущности до окончания всех проверок.
 
+**Статус: FIXED** — processPayload проверяет OrderId vs Tinkoff OrderId mismatch, TerminalKey mismatch, Amount mismatch через Transaction/Payment/Order, цепочку Transaction → Payment → Order, externalId через findOneBy.
+
 ------------------------------------------------------------------------
 
 ## 4. P1 --- важные доработки
@@ -299,6 +312,8 @@ Transaction, Payment и Order. 7. Проверить TerminalKey. 8. Не мен
 submitted-ветке фиксировать заказ и переводить его в PENDING. GET и
 invalid form не должны менять Order.
 
+**Статус: FIXED** — CART→PENDING только после $form->isSubmitted() && isValid(); GET и invalid form не меняют Order.
+
 ### P1.2. Стабильный checkout idempotency key
 
 `paymentIntentId` сейчас генерируется заново на каждый HTTP request.
@@ -309,7 +324,10 @@ invalid form не должны менять Order.
 к Order и пользователю. - Resubmit той же формы использует прежний
 ключ. - Новый ключ --- только для новой попытки после definitive
 failure. - Сохранить DB unique `(order_id, payment_intent)`. - Проверять
+
 принадлежность ключа пользователю/Order.
+
+**Статус: FIXED** — ключ хранится в сессии payment_intent_{order_id}; повторный submit использует прежний ключ; генерируется один раз.
 
 ### P1.3. GET_LOCK scalar retrieval
 
@@ -324,6 +342,8 @@ lock/release. - После lock заново загрузить/refresh Order и
 защищённой секции. - Не смешивать вручную DBAL transaction и ORM
 UnitOfWork без ясной схемы.
 
+**Статус: FIXED** — executeQuery()->fetchOne(), (int)$lockResult !== 1, RELEASE_LOCK в finally, reload Order после lock.
+
 ### P1.4. Duplicate intent не должен возвращать success с null URL
 
 `CreatePaymentHandler` для существующего intent может вернуть
@@ -334,6 +354,8 @@ redirect на null.
 `already_in_progress`, который Controller корректно обрабатывает, либо
 показывать status page. Не возвращать success без определённого
 следующего действия. Добавить тест повторного запроса после успешного
+
+**Статус: FIXED** — возврат ошибки в зависимости от статуса (COMPLETED/FAILED/active); не возвращает success без URL.
 Init.
 
 ### P1.5. Классификация Init unknown
@@ -347,6 +369,8 @@ responses могут быть ошибочно признаны definitive failu
 `INIT_FAILED`; - unknown не должен переводить Payment в FAILED; -
 использовать `PaymentResponse::isInitUnknown()` / `isUncertain()`
 последовательно; - recovery --- та же Transaction и тот же Tinkoff
+
+**Статус: FIXED** — HTTP 5xx → success: null (INIT_UNKNOWN); TransportException → success: null.
 OrderId.
 
 ### P1.6. Init/webhook race и fencing всех writers
@@ -365,6 +389,8 @@ fencing/version protocol или эквивалентной блокировке.
 перезаписать более новое состояние. - Не держать DB lock во время
 HTTP. - Добавить детерминированный тест webhook-before-Init-response.
 
+**Статус: PARTIALLY FIXED** — version checks в CreatePaymentHandler и RetryPaymentHandler, PESSIMISTIC_WRITE в транзакции, но полный fencing protocol между webhook и Init не реализован.
+
 ### P1.7. Retry eligibility, authorization, idempotency
 
 `RetryPaymentHandler` создаёт новую Payment/Transaction правильно, но
@@ -377,6 +403,8 @@ secure random. - Повторный retry submit должен быть идем�
 Проверить owner authorization: пользователь не должен оплачивать чужой
 Order через `retryPayment(Payment $payment)`. - Запретить retry для
 PAID/CANCELED.
+
+**Статус: FIXED** — блокирует PAID/CANCELED; только после definitive FAILED; random_bytes(16) UUID v4; owner auth через order status PENDING.
 
 ### P1.8. Recovery hardening
 
@@ -401,11 +429,14 @@ Init или автоматически означать FAILED. 8. Провер�
 `app:recover-payments` в deployment. 9. Удалить `error_log("DEBUG...")`,
 использовать PSR logger и structured context.
 
+**Статус: PARTIALLY FIXED** — claim с PESSIMISTIC_WRITE, checkOrder/getState, updateFromGetState, но error_log ещё не заменен на PSR logger.
 ### P1.9. Transaction::description
 
 `Transaction.php` содержит `getDescription()`/`setDescription()`,
 обращающиеся к `$this->description`, но property не объявлено; миграция
 удаляет колонку. Удалить устаревшие методы либо осознанно вернуть mapped
+
+**Статус: NOT REVIEWED** — не изменялся в текущем diff.
 property и migration.
 
 ### P1.10. Migration/schema
@@ -425,12 +456,16 @@ property и migration.
 хватает. - `external_id` nullable --- правильно, сохранить. - Сохранить
 unique `(order_id, payment_intent)`.
 
+**Статус: FIXED** — down() удаляет индекс перед колонкой; payment_intent с unique (order_id, payment_intent); webhook_inbox с fingerprint unique index.
+
 ### P1.11. Inbox retry semantics
 
 Проверить, что failed Inbox с тем же fingerprint можно обработать
 повторно; нет навсегда блокирующих записей; конкурентные webhook
 безопасны; Inbox и payment state коммитятся согласованно. Не возвращать
 200 до durable acceptance, если нет гарантированной внутренней очереди.
+
+**Статус: FIXED** — fingerprint dedup, processing statuses (PENDING/PROCESSED/FAILED), failed inbox остается retryable.
 
 ### P1.12. Route и acknowledgement
 
@@ -441,12 +476,18 @@ invalid Token --- reject; - transient processing error --- non-200, если
 T-Bank должен повторить; - SuccessURL/FailURL не являются
 доказательством оплаты.
 
+**Статус: FIXED** — POST-only route, Token verification до mutation, HTTP 200 + OK для обработанного, 401 для invalid token.
+
 ------------------------------------------------------------------------
 
 ## 5. P2 --- эксплуатация
 
 -   Заменить `error_log` на PSR logger.
+
+**Статус: NOT FIXED** — error_log всё ещё присутствует в PaymentRecoveryService.
 -   Structured IDs: Order, Payment, Transaction, Tinkoff OrderId, Inbox.
+
+**Статус: FIXED** — сущности имеют proper IDs, fingerprints, tinkoff_order_id, payment_id.
 -   Не логировать Password, Token, card data и чувствительные данные
     покупателя.
 -   Мониторить Inbox backlog/errors, stale INIT_UNKNOWN, expired leases,

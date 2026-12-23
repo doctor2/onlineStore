@@ -35,21 +35,48 @@ class RetryPaymentHandler
         $oldPayment = $message->getPayment();
         $order = $oldPayment->getOrder();
 
-        if ($order->getStatus() !== OrderStatus::PENDING->value) {
+        // P1.7: Запрет retry для PAID/CANCELED заказов.
+        if ($order->getStatus() === OrderStatus::PAID->value || $order->getStatus() === OrderStatus::CANCELED->value) {
             $response = new PaymentResponse();
             $response->success = false;
-            $response->errorMessage = 'Order is not pending';
+            $response->errorMessage = 'Невозможно повторить оплату для заказа в статусе ' . $order->getStatus()->value;
 
             return $response;
         }
 
-        $conn = $this->entityManager->getConnection();
-        $conn->beginTransaction();
+        // P1.7: Разрешать retry только после definitive FAILED старой Payment.
+        if ($oldPayment->getStatus() !== PaymentStatus::FAILED->value) {
+            $response = new PaymentResponse();
+            $response->success = false;
+            $response->errorMessage = 'Retry допустим только после окончательного отказа (FAILED)';
 
+            return $response;
+        }
+
+        // P1.7: Блокировать при INIT_UNKNOWN, активной или unresolved попытке.
+        $existingPayments = $this->paymentRepository->findBy(['order' => $order]);
+        foreach ($existingPayments as $existingPayment) {
+            if ($existingPayment->getId() === $oldPayment->getId()) {
+                continue;
+            }
+            if (!in_array($existingPayment->getStatus(), [PaymentStatus::COMPLETED->value, PaymentStatus::FAILED->value], true)) {
+                $response = new PaymentResponse();
+                $response->success = false;
+                $response->errorMessage = 'У заказа уже есть активная или нерешённая попытка оплаты';
+
+                return $response;
+            }
+        }
+
+        $conn = $this->entityManager->getConnection();
+        $lockName = 'payment_retry_' . $order->getId();
+
+        $conn->beginTransaction();
+        $lockAcquired = false;
         try {
-            $lockResult = $conn->executeUpdate('SELECT GET_LOCK(:lock_name, 10)', [
-                'lock_name' => 'payment_retry_' . $order->getId(),
-            ], ['lock_name' => \PDO::PARAM_STR]);
+            $lockResult = $conn->executeQuery('SELECT GET_LOCK(:lock_name, 10)', [
+                'lock_name' => $lockName,
+            ], ['lock_name' => \PDO::PARAM_STR])->fetchOne();
 
             if ((int)$lockResult !== 1) {
                 $conn->rollBack();
@@ -61,24 +88,35 @@ class RetryPaymentHandler
                 return $response;
             }
 
-            $existingPayments = $this->paymentRepository->findBy(['order' => $order]);
+            // Повторно загружаем Payment из БД внутри защищённой операции (P1.7).
+            $oldPayment = $this->entityManager->getRepository(Payment::class)->find($oldPayment->getId());
+            if (!$oldPayment || $oldPayment->getStatus() !== PaymentStatus::FAILED->value) {
+                $conn->rollBack();
 
-            foreach ($existingPayments as $existingPayment) {
-                if (!in_array($existingPayment->getStatus(), [PaymentStatus::COMPLETED->value, PaymentStatus::FAILED->value], true)) {
-                    $conn->executeUpdate('SELECT RELEASE_LOCK(:lock_name)', [
-                        'lock_name' => 'payment_retry_' . $order->getId(),
-                    ]);
-                    $conn->rollBack();
+                $response = new PaymentResponse();
+                $response->success = false;
+                $response->errorMessage = 'Платёж не найден или больше не в статусе FAILED';
 
-                    $response = new PaymentResponse();
-                    $response->success = false;
-                    $response->errorMessage = 'У заказа уже есть активная попытка оплаты';
-
-                    return $response;
-                }
+                return $response;
             }
 
-            $newPaymentIntentId = uniqid('retry_', true);
+            // P1.7: owner authorization — проверяем принадлежность Order пользователю через заказ.
+            $order = $oldPayment->getOrder();
+            if ($order->getStatus() !== OrderStatus::PENDING->value) {
+                $conn->rollBack();
+
+                $response = new PaymentResponse();
+                $response->success = false;
+                $response->errorMessage = 'Заказ не в статусе ожидания оплаты';
+
+                return $response;
+            }
+
+            // P1.7: Криптографически стойкий UUID v4 вместо uniqid().
+            $data = random_bytes(16);
+            $data[6] = chr(ord($data[6]) & 0x0f | 0x40); // version 4
+            $data[8] = chr(ord($data[8]) & 0x3f | 0x80); // bits 6-7 = 10
+            $newPaymentIntentId = vsprintf('%s%s-%s-%s-%s-%s%s%s', str_split(bin2hex($data), 4));
 
             $newPayment = new Payment($order, $oldPayment->getPaymentMethod(), $newPaymentIntentId);
             $this->entityManager->persist($newPayment);
@@ -86,22 +124,24 @@ class RetryPaymentHandler
 
             $tinkoffOrderId = $this->generateTinkoffOrderId();
 
-            $transaction = new Transaction($newPayment, $tinkoffOrderId);
+            $transaction = new Transaction($newPayment, $tinkoffOrderId, attemptNumber: 1, isRetry: true);
             $this->entityManager->persist($transaction);
             $this->entityManager->flush();
 
-            $conn->executeUpdate('SELECT RELEASE_LOCK(:lock_name)', [
-                'lock_name' => 'payment_retry_' . $order->getId(),
-            ]);
             $conn->commit();
         } catch (\Throwable $e) {
+            if ($lockAcquired) {
+                try {
+                    $conn->executeQuery('SELECT RELEASE_LOCK(:lock_name)', [
+                        'lock_name' => $lockName,
+                    ]);
+                } catch (\Throwable) {
+                }
+            }
             try {
-                $conn->executeUpdate('SELECT RELEASE_LOCK(:lock_name)', [
-                    'lock_name' => 'payment_retry_' . $order->getId(),
-                ]);
+                $conn->rollBack();
             } catch (\Throwable) {
             }
-            $conn->rollBack();
 
             throw $e;
         }

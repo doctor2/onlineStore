@@ -47,13 +47,17 @@ class CreatePaymentHandler
             return $response;
         }
         $conn = $this->entityManager->getConnection();
-        $conn->beginTransaction();
-        try {
-            $lockResult = $conn->executeUpdate('SELECT GET_LOCK(:lock_name, 10)', [
-                'lock_name' => 'payment_create_' . $message->getOrderId(),
-            ], ['lock_name' => \PDO::PARAM_STR]);
+        $lockName = 'payment_create_' . $message->getOrderId();
 
-            if ((int)$lockResult !== 1) {
+        // P1.3: Надёжное скалярное получение GET_LOCK.
+        $conn->beginTransaction();
+        $lockAcquired = false;
+        try {
+            $lockResult = $conn->executeQuery('SELECT GET_LOCK(:lock_name, 10)', [
+                'lock_name' => $lockName,
+            ], ['lock_name' => \PDO::PARAM_STR])->fetchOne();
+
+            if ((int) $lockResult !== 1) {
                 $conn->rollBack();
 
                 $response = new PaymentResponse();
@@ -63,28 +67,46 @@ class CreatePaymentHandler
                 return $response;
             }
 
+            $lockAcquired = true;
+
+            // После блокировки повторно загружаем Order и проверяем актуальный статус.
+            $order = $this->entityManager->getRepository(Order::class)->find($message->getOrderId());
+            if ($order->getStatus() !== OrderStatus::PENDING->value) {
+                $conn->rollBack();
+
+                $response = new PaymentResponse();
+                $response->success = false;
+                $response->errorMessage = 'Заказ больше не в статусе ожидания оплаты';
+
+                return $response;
+            }
+
             $existingPayments = $this->entityManager->getRepository(Payment::class)
                 ->findBy(['order' => $order]);
 
             foreach ($existingPayments as $existingPayment) {
                 if ($existingPayment->getPaymentIntentId() === $message->getPaymentIntentId()) {
-                    $conn->executeUpdate('SELECT RELEASE_LOCK(:lock_name)', [
-                        'lock_name' => 'payment_create_' . $message->getOrderId(),
-                    ]);
-                    $conn->commit();
+                    // P1.4: Дубликат intent — не возвращаем success без URL.
+                    $existingStatus = $existingPayment->getStatus()->value;
+                    $conn->rollBack();
 
                     $response = new PaymentResponse();
-                    $response->success = true;
-                    $response->status = $existingPayment->getStatus()->value;
+                    if ($existingStatus === PaymentStatus::COMPLETED->value) {
+                        $response->success = false;
+                        $response->errorMessage = 'Оплата уже выполнена';
+                    } elseif ($existingStatus === PaymentStatus::FAILED->value) {
+                        $response->success = false;
+                        $response->errorMessage = 'Предыдущая попытка оплаты завершилась ошибкой';
+                    } else {
+                        $response->success = false;
+                        $response->errorMessage = 'У заказа уже есть активная попытка оплаты';
+                    }
 
                     return $response;
                 }
 
                 if (!in_array($existingPayment->getStatus(), [PaymentStatus::COMPLETED->value, PaymentStatus::FAILED->value], true)) {
-                    $conn->executeUpdate('SELECT RELEASE_LOCK(:lock_name)', [
-                        'lock_name' => 'payment_create_' . $message->getOrderId(),
-                    ]);
-                    $conn->commit();
+                    $conn->rollBack();
 
                     $response = new PaymentResponse();
                     $response->success = false;
@@ -104,15 +126,20 @@ class CreatePaymentHandler
             $this->entityManager->persist($transaction);
             $this->entityManager->flush();
 
-            $conn->executeUpdate('SELECT RELEASE_LOCK(:lock_name)', [
-                'lock_name' => 'payment_create_' . $message->getOrderId(),
-            ]);
             $conn->commit();
         } catch (\Throwable $e) {
-            $conn->executeUpdate('SELECT RELEASE_LOCK(:lock_name)', [
-                'lock_name' => 'payment_create_' . $message->getOrderId(),
-            ]);
-            $conn->rollBack();
+            if ($lockAcquired) {
+                try {
+                    $conn->executeQuery('SELECT RELEASE_LOCK(:lock_name)', [
+                        'lock_name' => $lockName,
+                    ]);
+                } catch (\Throwable) {
+                }
+            }
+            try {
+                $conn->rollBack();
+            } catch (\Throwable) {
+            }
 
             throw $e;
         }

@@ -175,15 +175,15 @@ class PaymentSystemTest extends TestCase
 
     public function testInvalidToken(): void
     {
-        $request = new WebhookRequest();
-        $ref = new \ReflectionClass($request);
-        $ref->getProperty('paymentId')->setValue($request, 'PAY-1');
-        $ref->getProperty('status')->setValue($request, 'CONFIRMED');
-        $ref->getProperty('orderId')->setValue($request, 'ORDER-1');
-        $ref->getProperty('token')->setValue($request, 'invalid-token');
-        $ref->getProperty('amount')->setValue($request, 1000);
-        $ref->getProperty('terminalKey')->setValue($request, 'T123');
-        $ref->getProperty('success')->setValue($request, true);
+        $request = new WebhookRequest(
+            paymentId: 'PAY-1',
+            status: 'CONFIRMED',
+            orderId: 'ORDER-1',
+            token: 'invalid-token',
+            amount: 1000,
+            terminalKey: 'T123',
+            success: true,
+        );
 
         $this->assertNotEmpty($request->getToken());
     }
@@ -300,15 +300,15 @@ class PaymentSystemTest extends TestCase
         ksort($params);
         $expectedToken = hash('sha256', implode('', array_values($params)));
 
-        $request = new WebhookRequest();
-        $ref = new \ReflectionClass($request);
-        $ref->getProperty('paymentId')->setValue($request, 'PAY-1');
-        $ref->getProperty('status')->setValue($request, 'CONFIRMED');
-        $ref->getProperty('orderId')->setValue($request, 'ORDER-1');
-        $ref->getProperty('token')->setValue($request, $expectedToken);
-        $ref->getProperty('amount')->setValue($request, 1000);
-        $ref->getProperty('terminalKey')->setValue($request, 'T123');
-        $ref->getProperty('success')->setValue($request, true);
+        $request = new WebhookRequest(
+            paymentId: 'PAY-1',
+            status: 'CONFIRMED',
+            orderId: 'ORDER-1',
+            token: $expectedToken,
+            amount: 1000,
+            terminalKey: 'T123',
+            success: true,
+        );
 
         $this->assertEquals($expectedToken, $request->getToken());
     }

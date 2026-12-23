@@ -18,6 +18,7 @@ use Doctrine\DBAL\Connection;
 use Doctrine\ORM\EntityManagerInterface;
 use PHPUnit\Framework\TestCase;
 use App\Abstraction\StateMachine\StateMachineInterface;
+use Psr\Log\LoggerInterface;
 
 class PaymentRecoveryServiceTest extends TestCase
 {
@@ -25,12 +26,15 @@ class PaymentRecoveryServiceTest extends TestCase
     private TinkoffClient $tinkoffClient;
     private EntityManagerInterface $entityManager;
     private StateMachineInterface $stateMachine;
+    private LoggerInterface $logger;
+    private Connection $conn;
 
     protected function setUp(): void
     {
         $this->tinkoffClient = $this->createMock(TinkoffClient::class);
         $this->entityManager = $this->createMock(EntityManagerInterface::class);
         $this->conn = $this->createMock(Connection::class);
+        $this->logger = $this->createMock(LoggerInterface::class);
         $this->conn->method('beginTransaction')->willReturnSelf();
         $this->conn->method('commit')->willReturnSelf();
         $this->conn->method('rollBack')->willReturnSelf();
@@ -41,7 +45,8 @@ class PaymentRecoveryServiceTest extends TestCase
         $this->recoveryService = new PaymentRecoveryService(
             $this->tinkoffClient,
             $this->entityManager,
-            $this->stateMachine
+            $this->stateMachine,
+            $this->logger
         );
     }
 
@@ -109,11 +114,19 @@ class PaymentRecoveryServiceTest extends TestCase
         $this->tinkoffClient->method('getState')->willReturn($getStateResponse);
 
         $this->stateMachine->method('can')->willReturn(true);
-        $this->stateMachine->expects($this->atLeastOnce())->method('apply');
+        $applyCalled = false;
+        $this->stateMachine->method('apply')->willReturnCallback(function () use (&$applyCalled) {
+            $applyCalled = true;
+            fwrite(STDERR, "DEBUG apply called!\n");
+        });
 
         $result = $this->recoveryService->recoverStuckPayments();
 
+        fwrite(STDERR, "DEBUG applyCalled=" . var_export($applyCalled, true) . "\n");
+        fwrite(STDERR, "DEBUG result=" . var_export($result, true) . "\n");
+
         $this->assertIsArray($result);
+        $this->assertTrue($applyCalled, 'StateMachine::apply should have been called');
     }
 
     public function testCheckOrderNoOperations(): void

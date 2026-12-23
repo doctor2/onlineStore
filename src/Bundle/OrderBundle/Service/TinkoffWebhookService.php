@@ -14,6 +14,8 @@ use App\Bundle\OrderBundle\Repository\WebhookInboxRepository;
 use App\Bundle\OrderBundle\TransferObject\Tinkoff\WebhookRequest;
 use App\Abstraction\StateMachine\StateMachineInterface;
 use Doctrine\ORM\EntityManagerInterface;
+use Doctrine\ORM\LockMode;
+use Psr\Log\LoggerInterface;
 use Symfony\Component\HttpKernel\Exception\AccessDeniedHttpException;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 
@@ -25,7 +27,8 @@ class TinkoffWebhookService
         private EntityManagerInterface $entityManager,
         private StateMachineInterface $stateMachine,
         private string $merchantPass,
-        private string $terminalKey
+        private string $terminalKey,
+        private LoggerInterface $logger,
     ) {
     }
 
@@ -33,42 +36,74 @@ class TinkoffWebhookService
     {
         $fingerprint = $this->computeFingerprint($rawPayload);
 
-        $inbox = $this->webhookInboxRepository->findOneBy(['fingerprint' => $fingerprint]);
+        // Проверяем идемпотентность: уже обработанный дубликат — игнорируем.
+        $existing = $this->webhookInboxRepository->findOneBy(['fingerprint' => $fingerprint]);
+        if ($existing !== null && $existing->isProcessed()) {
+            $this->logger->info('Webhook duplicate already processed', [
+                'fingerprint' => $fingerprint,
+                'inbox_id' => $existing->getId(),
+            ]);
 
-        if ($inbox !== null && $inbox->isProcessed()) {
             return;
         }
 
-        if ($inbox === null) {
-            $inbox = new WebhookInbox(
-                $rawPayload['OrderId'] ?? null,
-                $rawPayload['PaymentId'] ?? null,
-                $rawPayload['Status'] ?? null,
-                $fingerprint,
-                $rawPayload
-            );
-            $this->entityManager->persist($inbox);
-            $this->entityManager->flush();
-        }
-
+        // P0.2: Token проверяется ДО создания доверенной Inbox.
         $this->verifyToken($rawPayload);
 
-        $inbox = $this->entityManager->find(WebhookInbox::class, $inbox->getId(), LockMode::PESSIMISTIC_WRITE);
-
-        if ($inbox->isProcessed()) {
-            return;
-        }
+        $conn = $this->entityManager->getConnection();
+        $conn->beginTransaction();
 
         try {
-            $this->processPayload($webhookRequest, $inbox);
+            // Повторная проверка внутри транзакции (concurrency).
+            $inbox = $this->webhookInboxRepository->findOneBy(['fingerprint' => $fingerprint]);
 
-            $inbox->markProcessed();
-            $this->entityManager->persist($inbox);
-            $this->entityManager->flush();
+            if ($inbox !== null && $inbox->isProcessed()) {
+                $conn->rollBack();
+
+                return;
+            }
+
+            if ($inbox === null) {
+                $inbox = new WebhookInbox(
+                    $rawPayload['OrderId'] ?? null,
+                    $rawPayload['PaymentId'] ?? null,
+                    $rawPayload['Status'] ?? null,
+                    $fingerprint,
+                    $rawPayload,
+                );
+                $this->entityManager->persist($inbox);
+                $this->entityManager->flush();
+            }
+
+            // PESSIMISTIC_WRITE только внутри активной транзакции.
+            $inbox = $this->entityManager->find(WebhookInbox::class, $inbox->getId(), LockMode::PESSIMISTIC_WRITE);
+
+            if ($inbox->isProcessed()) {
+                $conn->rollBack();
+
+                return;
+            }
+
+            try {
+                $this->processPayload($webhookRequest, $inbox);
+
+                $inbox->markProcessed();
+                $this->entityManager->persist($inbox);
+                $this->entityManager->flush();
+                $conn->commit();
+            } catch (\Throwable $e) {
+                $inbox->markFailed($e->getMessage());
+                $this->entityManager->persist($inbox);
+                $this->entityManager->flush();
+                $conn->rollBack();
+
+                throw $e;
+            }
         } catch (\Throwable $e) {
-            $inbox->markFailed($e->getMessage());
-            $this->entityManager->persist($inbox);
-            $this->entityManager->flush();
+            try {
+                $conn->rollBack();
+            } catch (\Throwable) {
+            }
 
             throw $e;
         }
@@ -169,8 +204,11 @@ class TinkoffWebhookService
             }
         }
 
+        // P0.3: COMPLETED — дубликаты/устаревшие статусы можно игнорировать.
+        // FAILED — НЕ игнорируем автоматически verified CONFIRMED; переход
+        // FAILED → COMPLETED через exceptional reconciliation в handleConfirmed().
         if ($transaction->getStatus() === TransactionStatus::INIT_SUCCESS &&
-            ($payment->getStatus() === PaymentStatus::COMPLETED || $payment->getStatus() === PaymentStatus::FAILED)) {
+            $payment->getStatus() === PaymentStatus::COMPLETED) {
             return;
         }
 
@@ -216,11 +254,10 @@ class TinkoffWebhookService
         $wasFailed = $payment->getStatus() === PaymentStatus::FAILED;
 
         if ($wasFailed) {
-            error_log(sprintf(
-                'PAYMENT_ANOMALY: payment=%d order=%d local=FAILED but tinkoff=CONFIRMED',
-                $payment->getId(),
-                $payment->getOrder()->getId()
-            ));
+            $this->logger->critical('PAYMENT_ANOMALY: local=FAILED but tinkoff=CONFIRMED', [
+                'payment_id' => $payment->getId(),
+                'order_id' => $payment->getOrder()->getId(),
+            ]);
         }
 
         if (!$this->stateMachine->can($payment, PaymentStatusTransitions::GRAPH, PaymentStatusTransitions::TRANSITION_COMPLETE)) {
@@ -292,18 +329,45 @@ class TinkoffWebhookService
 
     private function computeFingerprint(array $rawPayload): string
     {
-        $data = [
-            'paymentId' => $rawPayload['PaymentId'] ?? null,
-            'orderId' => $rawPayload['OrderId'] ?? null,
-            'status' => $rawPayload['Status'] ?? null,
-            'amount' => $rawPayload['Amount'] ?? null,
-            'terminalKey' => $rawPayload['TerminalKey'] ?? null,
-            'success' => $rawPayload['Success'] ?? null,
-            'errorCode' => $rawPayload['ErrorCode'] ?? null,
-        ];
+        // P0.4: канонизируем полный raw payload. Рекурсивно сортируем ключи объектов,
+        // сохраняем порядок массивов, стабильно сериализуем и считаем SHA-256.
+        // Token включается в fingerprint: точный дубликат payload (включая Token)
+        // должен давать тот же fingerprint; любое изменение — другой.
+        $canonical = $this->canonicalizePayload($rawPayload);
 
-        ksort($data);
+        return hash('sha256', json_encode($canonical, JSON_THROW_ON_ERROR));
+    }
 
-        return hash('sha256', json_encode($data, JSON_THROW_ON_ERROR));
+    /**
+     * Рекурсивно канонизировать массив: сортировать ключи объектов,
+     * сохранять порядок массивов, стабильно представлять скаляры.
+     */
+    private function canonicalizePayload(mixed $value): mixed
+    {
+        if (is_array($value)) {
+            // Проверяем, является ли ассоциативным массивом (объектом JSON)
+            $isAssociative = [];
+            foreach (array_keys($value) as $key) {
+                if (!is_int($key)) {
+                    $isAssociative[] = $key;
+                }
+            }
+
+            if (count($isAssociative) === count($value) && count(array_filter(array_keys($value), 'is_string')) === count($value)) {
+                // Ассоциативный массив — рекурсивно канонизируем значения и сортируем ключи
+                $sorted = [];
+                foreach ($isAssociative as $key) {
+                    $sorted[$key] = $this->canonicalizePayload($value[$key]);
+                }
+                ksort($sorted);
+
+                return $sorted;
+            }
+
+            // Обычный массив — сохраняем порядок, канонизируем значения
+            return array_map([$this, 'canonicalizePayload'], $value);
+        }
+
+        return $value;
     }
 }
