@@ -3,6 +3,7 @@
 namespace App\Bundle\OrderBundle\Service;
 
 use App\Bundle\OrderBundle\Entity\Order;
+use App\Bundle\OrderBundle\Service\TinkoffIdGenerator;
 use App\Bundle\OrderBundle\TransferObject\Tinkoff\PaidProductData;
 use App\Bundle\OrderBundle\TransferObject\Tinkoff\PaymentRequest;
 use Symfony\Component\Routing\Generator\UrlGeneratorInterface;
@@ -41,11 +42,7 @@ class PaymentRequestFactory
 
     public function generateTinkoffOrderId(): string
     {
-        $data = random_bytes(16);
-        $data[6] = chr(ord($data[6]) & 0x0f | 0x40); // set version to 4
-        $data[8] = chr(ord($data[8]) & 0x3f | 0x80); // set bits 6-7 to 10
-
-        return vsprintf('%s%s-%s-%s-%s-%s%s%s', str_split(bin2hex($data), 4));
+        return TinkoffIdGenerator::generate();
     }
 
     private function getPaidProductsData(Order $order): array

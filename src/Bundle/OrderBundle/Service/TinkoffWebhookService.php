@@ -11,6 +11,7 @@ use App\Bundle\OrderBundle\Entity\Transaction;
 use App\Bundle\OrderBundle\Entity\WebhookInbox;
 use App\Bundle\OrderBundle\Repository\TransactionRepository;
 use App\Bundle\OrderBundle\Repository\WebhookInboxRepository;
+use App\Bundle\OrderBundle\Service\PaymentStateService;
 use App\Bundle\OrderBundle\TransferObject\Tinkoff\WebhookRequest;
 use App\Abstraction\StateMachine\StateMachineInterface;
 use Doctrine\ORM\EntityManagerInterface;
@@ -29,6 +30,7 @@ class TinkoffWebhookService
         private string $merchantPass,
         private string $terminalKey,
         private LoggerInterface $logger,
+        private PaymentStateService $paymentStateService,
     ) {
     }
 
@@ -213,9 +215,9 @@ class TinkoffWebhookService
         }
 
         match ($status) {
-            'AUTHORIZED' => $this->handleAuthorized($transaction, $payment),
-            'CONFIRMED' => $this->handleConfirmed($transaction, $payment),
-            'REJECTED', 'DEADLINE_EXPIRED', 'CANCELED' => $this->handleFailed($transaction, $payment),
+            'AUTHORIZED' => $this->paymentStateService->authorizePayment($transaction, $payment),
+            'CONFIRMED' => $this->paymentStateService->confirmPayment($transaction, $payment),
+            'REJECTED', 'DEADLINE_EXPIRED', 'CANCELED' => $this->paymentStateService->failPayment($transaction, $payment),
             default => $this->handleUnknownStatus($transaction, $payment, $status),
         };
 
@@ -333,7 +335,7 @@ class TinkoffWebhookService
         // сохраняем порядок массивов, стабильно сериализуем и считаем SHA-256.
         // Token включается в fingerprint: точный дубликат payload (включая Token)
         // должен давать тот же fingerprint; любое изменение — другой.
-        $canonical = $this->canonicalizePayload($rawPayload);
+        $canonical = self::canonicalizePayload($rawPayload);
 
         return hash('sha256', json_encode($canonical, JSON_THROW_ON_ERROR));
     }
@@ -342,7 +344,7 @@ class TinkoffWebhookService
      * Рекурсивно канонизировать массив: сортировать ключи объектов,
      * сохранять порядок массивов, стабильно представлять скаляры.
      */
-    private function canonicalizePayload(mixed $value): mixed
+    private static function canonicalizePayload(mixed $value): mixed
     {
         if (is_array($value)) {
             // Проверяем, является ли ассоциативным массивом (объектом JSON)
@@ -357,7 +359,7 @@ class TinkoffWebhookService
                 // Ассоциативный массив — рекурсивно канонизируем значения и сортируем ключи
                 $sorted = [];
                 foreach ($isAssociative as $key) {
-                    $sorted[$key] = $this->canonicalizePayload($value[$key]);
+                    $sorted[$key] = self::canonicalizePayload($value[$key]);
                 }
                 ksort($sorted);
 
@@ -365,7 +367,7 @@ class TinkoffWebhookService
             }
 
             // Обычный массив — сохраняем порядок, канонизируем значения
-            return array_map([$this, 'canonicalizePayload'], $value);
+            return array_map(self::canonicalizePayload(...), $value);
         }
 
         return $value;

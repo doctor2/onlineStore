@@ -11,6 +11,7 @@ use App\Bundle\OrderBundle\Entity\Order;
 use App\Bundle\OrderBundle\Entity\Payment;
 use App\Bundle\OrderBundle\Entity\Transaction;
 use App\Bundle\OrderBundle\Service\PaymentRecoveryService;
+use App\Bundle\OrderBundle\Service\PaymentStateService;
 use App\Bundle\OrderBundle\Service\TinkoffClient;
 use App\Bundle\OrderBundle\TransferObject\Tinkoff\CheckOrderResponse;
 use App\Bundle\OrderBundle\TransferObject\Tinkoff\GetStateResponse;
@@ -29,12 +30,15 @@ class PaymentRecoveryServiceTest extends TestCase
     private LoggerInterface $logger;
     private Connection $conn;
 
+    private PaymentStateService $paymentStateService;
+
     protected function setUp(): void
     {
         $this->tinkoffClient = $this->createMock(TinkoffClient::class);
         $this->entityManager = $this->createMock(EntityManagerInterface::class);
         $this->conn = $this->createMock(Connection::class);
         $this->logger = $this->createMock(LoggerInterface::class);
+        $this->paymentStateService = $this->createMock(PaymentStateService::class);
         $this->conn->method('beginTransaction')->willReturnSelf();
         $this->conn->method('commit')->willReturnSelf();
         $this->conn->method('rollBack')->willReturnSelf();
@@ -46,7 +50,8 @@ class PaymentRecoveryServiceTest extends TestCase
             $this->tinkoffClient,
             $this->entityManager,
             $this->stateMachine,
-            $this->logger
+            $this->logger,
+            $this->paymentStateService
         );
     }
 

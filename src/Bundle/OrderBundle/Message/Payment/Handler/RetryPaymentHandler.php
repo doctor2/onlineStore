@@ -12,6 +12,7 @@ use App\Bundle\OrderBundle\Entity\Transaction;
 use App\Bundle\OrderBundle\Message\Payment\RetryPaymentMessage;
 use App\Bundle\OrderBundle\Repository\PaymentRepository;
 use App\Bundle\OrderBundle\Service\TinkoffClient;
+use App\Bundle\OrderBundle\Service\TinkoffIdGenerator;
 use App\Bundle\OrderBundle\TransferObject\Tinkoff\PaymentResponse;
 use App\Abstraction\StateMachine\StateMachineInterface;
 use Doctrine\ORM\EntityManagerInterface;
@@ -122,7 +123,7 @@ class RetryPaymentHandler
             $this->entityManager->persist($newPayment);
             $this->entityManager->flush();
 
-            $tinkoffOrderId = $this->generateTinkoffOrderId();
+            $tinkoffOrderId = TinkoffIdGenerator::generate();
 
             $transaction = new Transaction($newPayment, $tinkoffOrderId, attemptNumber: 1, isRetry: true);
             $this->entityManager->persist($transaction);
@@ -220,12 +221,4 @@ class RetryPaymentHandler
         return $paymentResponse;
     }
 
-    private function generateTinkoffOrderId(): string
-    {
-        $data = random_bytes(16);
-        $data[6] = chr(ord($data[6]) & 0x0f | 0x40);
-        $data[8] = chr(ord($data[8]) & 0x3f | 0x80);
-
-        return vsprintf('%s%s-%s-%s-%s-%s%s%s', str_split(bin2hex($data), 4));
-    }
 }

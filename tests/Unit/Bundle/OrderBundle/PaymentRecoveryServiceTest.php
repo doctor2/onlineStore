@@ -65,7 +65,7 @@ class PaymentRecoveryServiceTest extends TestCase
         $checkOrderResponse->payments = [];
         $tinkoffClient->method('checkOrder')->willReturn($checkOrderResponse);
 
-        $recoveryService = new PaymentRecoveryService($tinkoffClient, $this->createMock(\Doctrine\ORM\EntityManagerInterface::class), $this->createMock(\App\Abstraction\StateMachine\StateMachineInterface::class), $this->createMock(\Psr\Log\LoggerInterface::class));
+        $recoveryService = new PaymentRecoveryService($tinkoffClient, $this->createMock(\Doctrine\ORM\EntityManagerInterface::class), $this->createMock(\App\Abstraction\StateMachine\StateMachineInterface::class), $this->createMock(\Psr\Log\LoggerInterface::class), $this->createMock(\App\Bundle\OrderBundle\Service\PaymentStateService::class));
 
         // CheckOrder returning 0 operations should not be treated as absence
         $this->assertCount(0, $tinkoffClient->checkOrder('ORDER-123')->getPayments());

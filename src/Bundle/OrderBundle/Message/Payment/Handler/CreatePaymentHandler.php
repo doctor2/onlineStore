@@ -12,6 +12,7 @@ use App\Bundle\OrderBundle\Entity\Payment;
 use App\Bundle\OrderBundle\Entity\Transaction;
 use App\Bundle\OrderBundle\Message\Payment\CreatePaymentMessage;
 use App\Bundle\OrderBundle\Service\TinkoffClient;
+use App\Bundle\OrderBundle\Service\TinkoffIdGenerator;
 use App\Bundle\OrderBundle\TransferObject\Tinkoff\PaymentResponse;
 use App\Abstraction\StateMachine\StateMachineInterface;
 use Doctrine\ORM\EntityManagerInterface;
@@ -116,7 +117,7 @@ class CreatePaymentHandler
                 }
             }
 
-            $tinkoffOrderId = $this->generateTinkoffOrderId();
+            $tinkoffOrderId = TinkoffIdGenerator::generate();
 
             $payment = new Payment($order, $message->getPaymentMethod(), $message->getPaymentIntentId());
             $this->entityManager->persist($payment);
@@ -225,12 +226,4 @@ class CreatePaymentHandler
         }
     }
 
-    private function generateTinkoffOrderId(): string
-    {
-        $data = random_bytes(16);
-        $data[6] = chr(ord($data[6]) & 0x0f | 0x40);
-        $data[8] = chr(ord($data[8]) & 0x3f | 0x80);
-
-        return vsprintf('%s%s-%s-%s-%s-%s%s%s', str_split(bin2hex($data), 4));
-    }
 }

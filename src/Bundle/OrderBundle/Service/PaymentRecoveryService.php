@@ -9,6 +9,7 @@ use App\Bundle\OrderBundle\Entity\Enum\PaymentStatusTransitions;
 use App\Bundle\OrderBundle\Entity\Enum\TransactionStatus;
 use App\Bundle\OrderBundle\Entity\Payment;
 use App\Bundle\OrderBundle\Entity\Transaction;
+use App\Bundle\OrderBundle\Service\PaymentStateService;
 use App\Bundle\OrderBundle\TransferObject\Tinkoff\CheckOrderResponse;
 use App\Bundle\OrderBundle\TransferObject\Tinkoff\GetStateResponse;
 use App\Abstraction\StateMachine\StateMachineInterface;
@@ -26,6 +27,7 @@ class PaymentRecoveryService
         private EntityManagerInterface $entityManager,
         private StateMachineInterface $stateMachine,
         private LoggerInterface $logger,
+        private PaymentStateService $paymentStateService,
     ) {
     }
 
@@ -126,10 +128,6 @@ class PaymentRecoveryService
             return 'get_state_failed: ' . $getStateResponse->message;
         }
 
-        $this->logger->debug('DEBUG about to call updateFromGetState', [
-            'claimed_version' => $claimedVersion
-        ]);
-
         $this->updateFromGetState($transaction, $getStateResponse, $claimedVersion);
 
         return 'recovered: ' . $getStateResponse->getStatus();
@@ -155,9 +153,9 @@ class PaymentRecoveryService
             $status = $response->getStatus();
 
             match ($status) {
-                'CONFIRMED' => $this->confirmPayment($transaction, $payment),
-                'AUTHORIZED' => $this->authorizePayment($transaction, $payment),
-                'REJECTED', 'DEADLINE_EXPIRED', 'CANCELED' => $this->failPayment($transaction, $payment),
+                'CONFIRMED' => $this->paymentStateService->confirmPayment($transaction, $payment),
+                'AUTHORIZED' => $this->paymentStateService->authorizePayment($transaction, $payment),
+                'REJECTED', 'DEADLINE_EXPIRED', 'CANCELED' => $this->paymentStateService->failPayment($transaction, $payment),
                 default => null,
             };
 
@@ -168,104 +166,5 @@ class PaymentRecoveryService
 
             throw $e;
         }
-    }
-
-    private function confirmPayment(Transaction $transaction, Payment $payment): void
-    {
-        if ($payment->getStatus() === PaymentStatus::COMPLETED) {
-            return;
-        }
-
-        $wasFailed = $payment->getStatus() === PaymentStatus::FAILED;
-
-        if ($wasFailed) {
-            $this->logger->critical('PAYMENT_ANOMALY: local=FAILED but tinkoff=CONFIRMED', [
-                'payment_id' => $payment->getId(),
-                'order_id' => $payment->getOrder()->getId(),
-            ]);
-        }
-
-        if (!$this->stateMachine->can($payment, PaymentStatusTransitions::GRAPH, PaymentStatusTransitions::TRANSITION_COMPLETE)) {
-            if ($wasFailed) {
-                $payment->setStatus(PaymentStatus::COMPLETED->value);
-                $payment->setPaymentDate(new \DateTimeImmutable());
-
-                $order = $payment->getOrder();
-                if ($order->getStatus() !== OrderStatus::PAID->value) {
-                    $order->setStatus(OrderStatus::PAID->value);
-                }
-
-                $transaction->markInitSuccess();
-                $this->entityManager->flush();
-
-                return;
-            }
-
-            throw new \DomainException(sprintf(
-                'Payment %d cannot transition to completed (current: %s)',
-                $payment->getId(),
-                $payment->getStatus()
-            ));
-        }
-
-        $this->stateMachine->apply($payment, PaymentStatusTransitions::GRAPH, PaymentStatusTransitions::TRANSITION_COMPLETE);
-        $payment->setPaymentDate(new \DateTimeImmutable());
-
-        $order = $payment->getOrder();
-
-        if ($order->getStatus() !== OrderStatus::PAID->value) {
-            if (!$this->stateMachine->can($order, OrderStatusTransitions::GRAPH, OrderStatusTransitions::TRANSITION_PAY)) {
-                throw new \DomainException(sprintf(
-                    'Order %d cannot transition to paid (current: %s)',
-                    $order->getId(),
-                    $order->getStatus()
-                ));
-            }
-
-            $this->stateMachine->apply($order, OrderStatusTransitions::GRAPH, OrderStatusTransitions::TRANSITION_PAY);
-        }
-
-        $transaction->markInitSuccess();
-        $this->entityManager->flush();
-    }
-
-    private function authorizePayment(Transaction $transaction, Payment $payment): void
-    {
-        if ($payment->getStatus() === PaymentStatus::COMPLETED || $payment->getStatus() === PaymentStatus::FAILED) {
-            return;
-        }
-
-        if ($payment->getStatus() === PaymentStatus::AWAITING_RESULT) {
-            return;
-        }
-
-        if (!$this->stateMachine->can($payment, PaymentStatusTransitions::GRAPH, PaymentStatusTransitions::TRANSITION_INIT)) {
-            throw new \DomainException(sprintf(
-                'Payment %d cannot transition to awaiting_result (current: %s)',
-                $payment->getId(),
-                $payment->getStatus()
-            ));
-        }
-
-        $this->stateMachine->apply($payment, PaymentStatusTransitions::GRAPH, PaymentStatusTransitions::TRANSITION_INIT);
-        $this->entityManager->flush();
-    }
-
-    private function failPayment(Transaction $transaction, Payment $payment): void
-    {
-        if ($payment->getStatus() === PaymentStatus::FAILED) {
-            return;
-        }
-
-        if (!$this->stateMachine->can($payment, PaymentStatusTransitions::GRAPH, PaymentStatusTransitions::TRANSITION_FAIL)) {
-            throw new \DomainException(sprintf(
-                'Payment %d cannot transition to failed (current: %s)',
-                $payment->getId(),
-                $payment->getStatus()
-            ));
-        }
-
-        $this->stateMachine->apply($payment, PaymentStatusTransitions::GRAPH, PaymentStatusTransitions::TRANSITION_FAIL);
-        $this->entityManager->flush();
     }
 }
