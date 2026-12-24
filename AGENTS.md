@@ -35,3 +35,15 @@ Before making changes in this repository:
 
 10. Update the relevant context/handoff document whenever architecture,
     integration contracts, state transitions or test procedures change.
+
+
+## Stack
+- Symfony 7, PHP 8.3, Doctrine, Twig, PostgreSQL.
+
+## Conventions
+- Skinny controllers, logic kept in autowired services.
+- Doctrine migrations; never use schema:update.
+
+## Quality
+- Run everything through the Makefile: make test, make stan.
+- PHPStan level 8, php-cs-fixer. Zero warnings.
